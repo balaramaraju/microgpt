@@ -1,44 +1,42 @@
 import os
 import time
+import math
 import torch
 import torch.nn as nn
-from safetensors.torch import save_file
-from src.data.dataloader import build_dataloader
+from safetensors.torch import save_model
 from src.models import MicroGPT, Config
+from src.data.dataloader import build_dataloader
 
 # --- 1. DETECT EXECUTION ENVIRONMENT ---
 USE_CUDA = torch.cuda.is_available()
 DEVICE = torch.device("cuda" if USE_CUDA else "cpu")
 
-# --- 2. CONFIGURATION MATRIX (AUTO-SCALES VIA HARDWARE PLANE) ---
+# --- 2. CONFIGURATION MATRIX ---
 if USE_CUDA:
-    # Production Hyperparameters for Lambda Labs GPU
     BATCH_SIZE = 8
     BLOCK_SIZE = 1024
-    MAX_ITERS = 500
-    SNAPSHOT_INTERVAL = 50
+    MAX_ITERS = 25000          # Scaled up to 25,000 for deep convergence
+    WARMUP_ITERS = 500         # Gradual optimizer warmup steps
+    SNAPSHOT_INTERVAL = 1000   # Capture a secure snapshot every 1,000 iterations
     OUTPUT_DIR = "./snapshots"
     
-    # Large 124M parameter production architecture
     MODEL_CONFIG = Config(
-        vocab_size=50304, # Padded to align with Tensor Core vector lanes
+        vocab_size=50304,
         block_size=BLOCK_SIZE,
         n_layer=12,
         n_head=12,
         n_embd=768
     )
-    # Enable high-performance matrix flags across NVIDIA GPU hardware
     torch.backends.cuda.matmul.allow_tf32 = True
     torch.backends.cudnn.allow_tf32 = True
 else:
-    # Small Toy Hyperparameters for rapid Local CPU Verification
     BATCH_SIZE = 2
     BLOCK_SIZE = 64
     MAX_ITERS = 5
+    WARMUP_ITERS = 0
     SNAPSHOT_INTERVAL = 2
     OUTPUT_DIR = "./local_snapshots"
     
-    # Tiny model layout so your laptop CPU handles it instantly
     MODEL_CONFIG = Config(
         vocab_size=50304,
         block_size=BLOCK_SIZE,
@@ -47,13 +45,24 @@ else:
         n_embd=64
     )
 
-LEARNING_RATE = 6e-4 if USE_CUDA else 1e-3
+MAX_LR = 6e-4 if USE_CUDA else 1e-3
+MIN_LR = MAX_LR * 0.1         # Cool down to 10% of maximum learning rate
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 
 print(f"Hardware Compute Target: {DEVICE}")
-print(f"Model Parameters Initialized: {sum(p.numel() for p in MicroGPT(MODEL_CONFIG).parameters()):,}")
 
-# --- 3. DATASET INGESTION ---
+# --- 3. DYNAMIC COSINE LEARNING RATE CALCULATOR ---
+def get_learning_rate(it):
+    """Calculates step learning rates using a cosine decay schedule with warmup."""
+    if it < WARMUP_ITERS:
+        return MAX_LR * (it + 1) / WARMUP_ITERS
+    if it > MAX_ITERS:
+        return MIN_LR
+    decay_ratio = (it - WARMUP_ITERS) / (MAX_ITERS - WARMUP_ITERS)
+    coeff = 0.5 * (1.0 + math.cos(math.pi * decay_ratio))
+    return MIN_LR + coeff * (MAX_LR - MIN_LR)
+
+# --- 4. DATASET INGESTION ---
 print("Linking streaming data from FineWeb-Edu...")
 train_dataloader = build_dataloader(
     hf_path="HuggingFaceFW/fineweb-edu",
@@ -64,24 +73,15 @@ train_dataloader = build_dataloader(
     batch_size=BATCH_SIZE
 )
 
-# --- 4. ENGINE INITIALIZATION ---
+# --- 5. ENGINE INITIALIZATION ---
 model = MicroGPT(MODEL_CONFIG).to(DEVICE)
-optimizer = torch.optim.AdamW(model.parameters(), lr=LEARNING_RATE, weight_decay=0.01, betas=(0.9, 0.95))
-
-# --- 5. SECURE SNAPSHOT EXPORT FUNCTION ---
-from safetensors.torch import save_model  # <-- Change import here
+optimizer = torch.optim.AdamW(model.parameters(), lr=MAX_LR, weight_decay=0.01, betas=(0.9, 0.95))
 
 def save_secure_snapshot(model, step, output_dir):
-    """
-    Saves the live model weights directly to disk.
-    Automatically handles weight-tying / shared tensors efficiently.
-    """
+    """Saves weight states using safe, unpickled safetensors format."""
     snapshot_path = os.path.join(output_dir, f"microgpt_step_{step}.safetensors")
-    
-    # save_model takes the actual nn.Module directly, bypassing manual dictionary extraction
     save_model(model, snapshot_path)
     print(f" [SECURE EXPORT] Snapshot safely written to -> {snapshot_path}")
-
 
 # --- 6. HIGH-THROUGHPUT SYSTEM OPTIMIZATION LOOP ---
 model.train()
@@ -97,13 +97,16 @@ while step_counter < MAX_ITERS:
         data_iter = iter(train_dataloader)
         batch = next(data_iter)
         
-    # Asynchronous memory pinning transfers are only executed if target is a GPU
+    # Dynamically inject the decaying step learning rate directly into the optimizer
+    lr = get_learning_rate(step_counter)
+    for param_group in optimizer.param_groups:
+        param_group['lr'] = lr
+        
     inputs = batch[:, :-1].contiguous().to(DEVICE, non_blocking=USE_CUDA)
     targets = batch[:, 1:].contiguous().to(DEVICE, non_blocking=USE_CUDA)
     
     optimizer.zero_grad(set_to_none=True)
     
-    # Automatically apply mixed precision if running on CUDA; fallback to float32 on CPU
     if USE_CUDA:
         with torch.amp.autocast(device_type="cuda", dtype=torch.bfloat16):
             logits, loss = model(inputs, targets)
@@ -116,15 +119,13 @@ while step_counter < MAX_ITERS:
     
     step_counter += 1
     
-    # Log progress at every step locally, or every 10 steps on cloud instances
     if not USE_CUDA or step_counter % 10 == 0:
         elapsed = time.time() - start_time
-        print(f"Step {step_counter}/{MAX_ITERS} | Loss: {loss.item():.4f} | Performance Time: {elapsed:.2f}s")
+        print(f"Step {step_counter}/{MAX_ITERS} | Loss: {loss.item():.4f} | LR: {lr:.6f} | Time: {elapsed:.2f}s")
         start_time = time.time()
         
     if step_counter % SNAPSHOT_INTERVAL == 0:
         save_secure_snapshot(model, step_counter, OUTPUT_DIR)
 
-# Write final state dictionary payload
 save_secure_snapshot(model, "final", OUTPUT_DIR)
 print("Training execution engine shutdown cleanly.")
