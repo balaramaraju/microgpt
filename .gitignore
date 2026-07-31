@@ -13,3 +13,10 @@ dist/
 venv/
 .env
 .DS_Store
+
+# --- System Snapshots & Machine Learning Weights ---
+local_snapshots/
+snapshots/
+*.safetensors
+*.pt
+*.pth
