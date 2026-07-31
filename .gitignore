@@ -17,6 +17,8 @@ venv/
 # --- System Snapshots & Machine Learning Weights ---
 local_snapshots/
 snapshots/
+profiles/
 *.safetensors
 *.pt
 *.pth
+*.trace.json

@@ -14,7 +14,8 @@ DEVICE = torch.device("cuda" if USE_CUDA else "cpu")
 
 # --- 2. CONFIGURATION MATRIX ---
 if USE_CUDA:
-    BATCH_SIZE = 8
+    BATCH_SIZE = 16            # Scaled up for Ampere Tensor Core saturation
+    NUM_WORKERS = 4            # Background CPU workers for asynchronous data loading
     BLOCK_SIZE = 1024
     MAX_ITERS = 25000          # Scaled up to 25,000 for deep convergence
     WARMUP_ITERS = 500         # Gradual optimizer warmup steps
@@ -33,6 +34,7 @@ if USE_CUDA:
     torch.backends.cudnn.allow_tf32 = True
 else:
     BATCH_SIZE = 2
+    NUM_WORKERS = 0
     BLOCK_SIZE = 64
     MAX_ITERS = 5
     WARMUP_ITERS = 0
@@ -74,11 +76,21 @@ train_dataloader = build_dataloader(
     split="train",
     block_size=BLOCK_SIZE,
     tokenizer_name="gpt2",
-    batch_size=BATCH_SIZE
+    batch_size=BATCH_SIZE,
+    num_workers=NUM_WORKERS,
+    pin_memory=True,
+    persistent_workers=(NUM_WORKERS > 0)
 )
 
 # --- 5. ENGINE INITIALIZATION ---
 model = MicroGPT(MODEL_CONFIG).to(DEVICE)
+if USE_CUDA and hasattr(torch, "compile"):
+    try:
+        print("Compiling model graph with torch.compile for kernel fusion and CUDA Graph optimization...")
+        model = torch.compile(model)
+    except Exception as e:
+        print(f"torch.compile skipped: {e}")
+
 optimizer = torch.optim.AdamW(model.parameters(), lr=MAX_LR, weight_decay=0.01, betas=(0.9, 0.95))
 
 def save_secure_snapshot(model, step, output_dir):
