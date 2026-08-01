@@ -6,6 +6,7 @@ from safetensors.torch import load_file
 from src import MicroGPT, Config
 
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+SNAPSHOT_PATH = "./snapshots/microgpt_step_final.safetensors"
 
 MODEL_CONFIG = Config(
     vocab_size=50304,
@@ -16,11 +17,6 @@ MODEL_CONFIG = Config(
     dropout=0.0
 )
 
-if DEVICE.type == "cuda":
-    SNAPSHOT_PATH = "./snapshots/microgpt_step_final.safetensors"
-else:
-    SNAPSHOT_PATH = r"C:\Users\balar\code\mygptcode-profiles\microgpt_step_25000.safetensors"
-
 print(f"Active Inference Execution Plane: {DEVICE.type.upper()}")
 
 model = MicroGPT(MODEL_CONFIG).to(DEVICE)
@@ -30,7 +26,7 @@ if os.path.exists(SNAPSHOT_PATH):
     model.load_state_dict(state_dict, strict=False)
     if hasattr(model, "tie_weights"):
         model.tie_weights()
-    print(f" [SUCCESS] Secure compiled safetensors parameters normalized and loaded from: {SNAPSHOT_PATH}")
+    print(f" [SUCCESS] Secure safetensors parameters loaded from: {SNAPSHOT_PATH}")
 else:
     print(f" [LAUNCH WARNING] Snapshot asset not spotted at {SNAPSHOT_PATH}. Running on raw weights.")
 

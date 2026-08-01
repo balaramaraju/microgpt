@@ -4,7 +4,7 @@ import math
 import torch
 import torch.nn as nn
 import torch.profiler
-from safetensors.torch import save_file, load_file
+from safetensors.torch import save_file
 from src import MicroGPT, Config, build_dataloader
 
 USE_CUDA = torch.cuda.is_available()
@@ -27,8 +27,7 @@ if USE_CUDA:
         block_size=BLOCK_SIZE,
         n_layer=12,
         n_head=12,
-        n_embd=768,
-        dropout=0.1
+        n_embd=768
     )
     torch.backends.cuda.matmul.allow_tf32 = True
     torch.backends.cudnn.allow_tf32 = True
@@ -36,7 +35,8 @@ else:
     MICRO_BATCH_SIZE = 2
     NUM_WORKERS = 0
     BLOCK_SIZE = 64
-    GRAD_ACCUM_STEPS = 1
+    TOTAL_BATCH_SIZE = 2    
+    GRAD_ACCUM_STEPS = TOTAL_BATCH_SIZE // MICRO_BATCH_SIZE
     MAX_ITERS = 5
     WARMUP_ITERS = 0
     SNAPSHOT_INTERVAL = 2
@@ -48,8 +48,7 @@ else:
         block_size=BLOCK_SIZE,
         n_layer=2,
         n_head=2,
-        n_embd=64,
-        dropout=0.0
+        n_embd=64
     )
 
 MAX_LR = 6e-4 if USE_CUDA else 1e-3
@@ -102,35 +101,6 @@ train_dataloader = build_dataloader(
 model = MicroGPT(MODEL_CONFIG).to(DEVICE)
 optimizer = torch.optim.AdamW(model.parameters(), lr=MAX_LR, weight_decay=0.01, betas=(0.9, 0.95))
 
-start_step = 0
-checkpoint_path = os.path.join(OUTPUT_DIR, "latest_training_state.pt")
-
-if os.path.exists(checkpoint_path):
-    print(f" Found existing training state snapshot: {checkpoint_path}")
-    checkpoint = torch.load(checkpoint_path, map_location=DEVICE, weights_only=False)
-    start_step = checkpoint['step']
-    optimizer.load_state_dict(checkpoint['optimizer_state_dict'])
-    weights_path = os.path.join(OUTPUT_DIR, f"microgpt_step_{start_step}.safetensors")
-    if os.path.exists(weights_path):
-        state_dict = load_file(weights_path, device=str(DEVICE))
-        model.load_state_dict(state_dict, strict=False)
-        if hasattr(model, "tie_weights"):
-            model.tie_weights()
-        print(f" [SUCCESS] Fully restored training step state from iteration step: {start_step}")
-    else:
-        print(f" [ERROR] Structural weights file missing at {weights_path}. Starting clean run from 11k base.")
-        start_step = 0
-else:
-    # Explicit fallback to manual raw path check for your current 11,000 snapshot
-    fallback_11k = r"C:\Users\balar\code\mygptcode-profiles\microgpt_step_11000.safetensors" if not USE_CUDA else "./snapshots/microgpt_step_11000.safetensors"
-    if os.path.exists(fallback_11k):
-        state_dict = load_file(fallback_11k, device=str(DEVICE))
-        model.load_state_dict(state_dict, strict=False)
-        if hasattr(model, "tie_weights"):
-            model.tie_weights()
-        start_step = 11000
-        print(f" [SUCCESS] Warm-started model layers with your custom step 11000 checkpoint weights.")
-
 if USE_CUDA and hasattr(torch, "compile"):
     print("Compiling model graph with torch.compile...")
     model = torch.compile(model)
@@ -142,7 +112,7 @@ if USE_CUDA:
 prof_schedule = torch.profiler.schedule(skip_first=15, wait=5, warmup=2, active=5, repeat=1) if USE_CUDA else torch.profiler.schedule(skip_first=1, wait=1, warmup=1, active=2, repeat=1)
 
 model.train()
-step_counter = start_step  
+step_counter = 0  
 data_iter = iter(train_dataloader)
 tokens_per_global_step = TOTAL_BATCH_SIZE * BLOCK_SIZE
 start_time = time.time()
