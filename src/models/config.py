@@ -9,3 +9,4 @@ class Config:
     n_layer: int = 12          # Number of transformer blocks
     n_head: int = 12           # Number of attention heads
     n_embd: int = 768          # Embedding dimension/hidden channel size
+    dropout: float = 0.0       # Dropout rate for regularized training
