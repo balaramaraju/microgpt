@@ -66,7 +66,87 @@ def get_learning_rate(step: int, config) -> float:
 # Checkpointing
 # ============================================================================
 
-def save_checkpoint(model, optimizer, step: int, output_dir: str):
+def run_inference(model, tokenizer, prompt: str, max_tokens: int = 50,
+                  device: str = "cpu", temperature: float = 1.0):
+    """
+    Generate text from a prompt for qualitative evaluation using tiktoken.
+
+    Args:
+        model: PyTorch model
+        tokenizer: tiktoken encoding (e.g. tiktoken.get_encoding("gpt2"))
+        prompt: Input text to continue from
+        max_tokens: Maximum number of new tokens to generate
+        device: Device to run inference on
+        temperature: Sampling temperature (higher = more random)
+
+    Returns:
+        Generated text string
+
+    Example:
+        >>> text = run_inference(model, tokenizer, "The future of AI is")
+        The future of AI is a transformative force that will reshape...
+    """
+    model.eval()
+
+    try:
+        block_size = model.config.block_size
+    except AttributeError:
+        block_size = 1024
+
+    input_ids = tokenizer.encode(prompt, allowed_special={"<|endoftext|>"})
+    x = torch.tensor([input_ids], dtype=torch.long, device=device)
+    generated_ids = []
+
+    with torch.no_grad():
+        for _ in range(max_tokens):
+            x_cond = x if x.size(1) <= block_size else x[:, -block_size:]
+
+            if device == "cpu":
+                x_cond = x_cond.contiguous()
+
+            logits, _ = model(x_cond)
+            next_token_logits = logits[:, -1, :] / temperature
+
+            probs = torch.softmax(next_token_logits, dim=-1)
+            next_token = torch.multinomial(probs, num_samples=1)
+
+            x = torch.cat((x, next_token), dim=1)
+            generated_ids.append(next_token.item())
+
+    generated_text = tokenizer.decode(generated_ids)
+    model.train()
+    return generated_text
+
+
+def log_metrics(step: int, loss: float, lr: float, throughput: float, 
+                elapsed: float, log_file: str = "training_log.csv"):
+    """
+    Append training metrics to CSV file.
+    
+    Args:
+        step: Current training step
+        loss: Current loss value
+        lr: Current learning rate
+        throughput: Tokens per second
+        elapsed: Time elapsed since last log
+        log_file: Path to CSV file
+    
+    Example:
+        >>> log_metrics(100, 5.42, 0.0006, 52428.8, 2.5)
+        Appends: 100,5.4200,0.000600,52428.8,2.50
+    """
+    import csv
+    
+    file_exists = os.path.isfile(log_file)
+    with open(log_file, mode='a', newline='') as f:
+        writer = csv.writer(f)
+        if not file_exists:
+            writer.writerow(["step", "loss", "lr", "throughput", "elapsed_seconds"])
+        writer.writerow([step, f"{loss:.4f}", f"{lr:.6f}", f"{throughput:.1f}", f"{elapsed:.2f}"])
+
+
+def save_checkpoint(model, optimizer, step: int, output_dir: str, 
+                    tokenizer=None, prompt="The future of AI is"):
     """
     Saves model weights (safetensors) and optimizer state.
     
@@ -78,28 +158,20 @@ def save_checkpoint(model, optimizer, step: int, output_dir: str):
         optimizer: PyTorch optimizer
         step: Current training step
         output_dir: Directory to save checkpoints
+        tokenizer: Optional tokenizer for inference samples
+        prompt: Prompt for inference sample
     
     Example:
         >>> save_checkpoint(model, optimizer, 5000, "./snapshots")
         ✓ Checkpoint saved: ./snapshots/microgpt_step_5000.safetensors
+        ✓ Sample saved: ./snapshots/samples_step_5000.txt
     """
     os.makedirs(output_dir, exist_ok=True)
     
-    # 1. Save model weights with safetensors (secure, cross-platform)
+    # 1. Save model weights with safetensors (handles shared tensors)
     weights_path = os.path.join(output_dir, f"microgpt_step_{step}.safetensors")
-    raw_state_dict = model.state_dict()
-    
-    # Remove torch.compile() wrapper prefix if present
-    clean_state_dict = {}
-    for k, v in raw_state_dict.items():
-        clean_name = k[10:] if k.startswith("_orig_mod.") else k
-        clean_state_dict[clean_name] = v.contiguous().cpu()
-    
-    # Optional: Remove token embeddings to save space (re-loadable from config)
-    # if "transformer.token_embedding_table.weight" in clean_state_dict:
-    #     clean_state_dict.pop("transformer.token_embedding_table.weight")
-    
     save_model(model, weights_path)
+    print(f"✓ Checkpoint saved: {weights_path}")
     
     # 2. Save optimizer state (PyTorch format)
     meta_path = os.path.join(output_dir, "latest_training_state.pt")
@@ -108,7 +180,16 @@ def save_checkpoint(model, optimizer, step: int, output_dir: str):
         'optimizer_state_dict': optimizer.state_dict()
     }, meta_path)
     
-    print(f"✓ Checkpoint saved: {weights_path}")
+    # 3. Save inference sample (every 1000 steps)
+    if tokenizer is not None and step % 1000 == 0:
+        device = next(model.parameters()).device
+        sample = run_inference(model, tokenizer, prompt, device=device)
+        sample_path = os.path.join(output_dir, f"samples_step_{step}.txt")
+        with open(sample_path, 'w') as f:
+            f.write(f"Step {step}\n")
+            f.write(f"Prompt: {prompt}\n")
+            f.write(f"Generated: {sample}\n")
+        print(f"✓ Sample saved: {sample_path}")
 
 
 def load_checkpoint(model, optimizer, checkpoint_dir: str, step: int = None):
@@ -131,7 +212,6 @@ def load_checkpoint(model, optimizer, checkpoint_dir: str, step: int = None):
     """
     # Find the checkpoint to load
     if step is None:
-        # Find the latest checkpoint
         import glob
         files = glob.glob(os.path.join(checkpoint_dir, "microgpt_step_*.safetensors"))
         if not files:
@@ -147,9 +227,7 @@ def load_checkpoint(model, optimizer, checkpoint_dir: str, step: int = None):
         print(f"Checkpoint {weights_path} not found. Starting from scratch.")
         return 0
     
-    from safetensors.torch import load_file
-    state_dict = load_file(weights_path)
-    model.load_state_dict(state_dict, strict=False)
+    load_model(model, weights_path)
     print(f"✓ Model weights loaded: {weights_path}")
     
     # Load optimizer state (optional)

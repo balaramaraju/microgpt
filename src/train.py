@@ -2,18 +2,20 @@
 MicroGPT Training Script
 """
 
-# src/train.py - Updated imports
 import os
 import time
 import torch
+import tiktoken
 from src.config import get_configs, print_config_summary
 from src.utils import (
     get_learning_rate, 
     save_checkpoint, 
     setup_profiler,
-    export_profiler_results,  # New helper
-    format_time,              # New helper
-    calculate_throughput      # New helper
+    run_inference,     
+    log_metrics,        
+    export_profiler_results,
+    format_time,
+    calculate_throughput
 )
 from src.models.gpt import MicroGPT
 from src.data.dataloader import build_dataloader
@@ -37,10 +39,13 @@ def train():
         block_size=model_config.block_size,
         tokenizer_name="gpt2",
         batch_size=train_config.micro_batch_size,
-        num_workers=train_config.num_workers,
+        num_workers=0,  
         pin_memory=(train_config.device == "cuda"),
-        persistent_workers=(train_config.num_workers > 0)
+        persistent_workers=False
     )
+    
+    # ---------- 2.5. Tokenizer ----------
+    tokenizer = tiktoken.get_encoding("gpt2")
     
     # ---------- 3. Model ----------
     model = MicroGPT(model_config).to(train_config.device)
@@ -116,6 +121,8 @@ def train():
             if (train_config.device == "cpu") or (step % 10 == 0):
                 elapsed = time.time() - start_time
                 tokens_per_sec = train_config.tokens_per_step / elapsed if elapsed > 0 else 0
+                log_metrics(step, actual_loss, lr, tokens_per_sec, elapsed, "training_log.csv")
+
                 print(f"Step {step:6d}/{train_config.max_iters} | "
                       f"Loss: {actual_loss:.4f} | "
                       f"LR: {lr:.6f} | "
@@ -124,10 +131,10 @@ def train():
             
             # ---------- Checkpointing ----------
             if step % train_config.snapshot_interval == 0:
-                save_checkpoint(model, optimizer, step, train_config.output_dir)
+                save_checkpoint(model, optimizer, step, train_config.output_dir, tokenizer=tokenizer)  
     
     # ---------- 5. Final Save ----------
-    save_checkpoint(model, optimizer, step, train_config.output_dir)
+    save_checkpoint(model, optimizer, step, train_config.output_dir, tokenizer=tokenizer)
     
     # ---------- 6. Profiler Output ----------
     trace_path = os.path.join(train_config.profile_dir, "microgpt_trace.json")
