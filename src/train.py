@@ -1,183 +1,146 @@
+"""
+MicroGPT Training Script
+"""
+
+# src/train.py - Updated imports
 import os
 import time
-import math
 import torch
-import torch.nn as nn
-import torch.profiler
-from safetensors.torch import save_file
-from src import MicroGPT, Config, build_dataloader
-
-USE_CUDA = torch.cuda.is_available()
-DEVICE = torch.device("cuda" if USE_CUDA else "cpu")
-
-if USE_CUDA:
-    MICRO_BATCH_SIZE = 16
-    NUM_WORKERS = 4
-    BLOCK_SIZE = 1024
-    TOTAL_BATCH_SIZE = 128  
-    GRAD_ACCUM_STEPS = TOTAL_BATCH_SIZE // MICRO_BATCH_SIZE
-    MAX_ITERS = 100000          
-    WARMUP_ITERS = 2000         
-    SNAPSHOT_INTERVAL = 5000   
-    OUTPUT_DIR = "./snapshots"
-    PROFILE_DIR = "./profiles"
-    
-    MODEL_CONFIG = Config(
-        vocab_size=50304,
-        block_size=BLOCK_SIZE,
-        n_layer=12,
-        n_head=12,
-        n_embd=768
-    )
-    torch.backends.cuda.matmul.allow_tf32 = True
-    torch.backends.cudnn.allow_tf32 = True
-else:
-    MICRO_BATCH_SIZE = 2
-    NUM_WORKERS = 0
-    BLOCK_SIZE = 64
-    TOTAL_BATCH_SIZE = 2    
-    GRAD_ACCUM_STEPS = TOTAL_BATCH_SIZE // MICRO_BATCH_SIZE
-    MAX_ITERS = 5
-    WARMUP_ITERS = 0
-    SNAPSHOT_INTERVAL = 2
-    OUTPUT_DIR = "./local_snapshots"
-    PROFILE_DIR = "./profiles"
-    
-    MODEL_CONFIG = Config(
-        vocab_size=50304,
-        block_size=BLOCK_SIZE,
-        n_layer=2,
-        n_head=2,
-        n_embd=64
-    )
-
-MAX_LR = 6e-4 if USE_CUDA else 1e-3
-MIN_LR = MAX_LR * 0.1         
-os.makedirs(OUTPUT_DIR, exist_ok=True)
-os.makedirs(PROFILE_DIR, exist_ok=True)
-
-print(f"Hardware Compute Target: {DEVICE}")
-
-def get_learning_rate(it):
-    """Calculates step learning rates using a cosine decay schedule with warmup."""
-    if it < WARMUP_ITERS:
-        return MAX_LR * (it + 1) / WARMUP_ITERS
-    if it > MAX_ITERS:
-        return MIN_LR
-    decay_ratio = (it - WARMUP_ITERS) / (MAX_ITERS - WARMUP_ITERS)
-    coeff = 0.5 * (1.0 + math.cos(math.pi * decay_ratio))
-    return MIN_LR + coeff * (MAX_LR - MIN_LR)
-
-def save_secure_snapshot(model, optimizer, step, output_dir):
-    """Saves a clean, compiler-agnostic state dictionary to disk via safetensors."""
-    snapshot_path = os.path.join(output_dir, f"microgpt_step_{step}.safetensors")
-    raw_state_dict = model.state_dict()
-    clean_state_dict = {}
-    for k, v in raw_state_dict.items():
-        clean_name = k[10:] if k.startswith("_orig_mod.") else k
-        clean_state_dict[clean_name] = v.contiguous().cpu()
-        
-    if "transformer.token_embedding_table.weight" in clean_state_dict:
-        clean_state_dict.pop("transformer.token_embedding_table.weight")
-        
-    save_file(clean_state_dict, snapshot_path)
-    state_meta_path = os.path.join(output_dir, "latest_training_state.pt")
-    torch.save({'step': step, 'optimizer_state_dict': optimizer.state_dict()}, state_meta_path)
-    print(f" [PRO] Clean weight snapshot written to disk -> {snapshot_path}")
-
-print("Linking streaming data from FineWeb-Edu...")
-train_dataloader = build_dataloader(
-    hf_path="HuggingFaceFW/fineweb-edu",
-    hf_name="sample-10BT",
-    split="train",
-    block_size=BLOCK_SIZE,
-    tokenizer_name="gpt2",
-    batch_size=MICRO_BATCH_SIZE,
-    num_workers=NUM_WORKERS,
-    pin_memory=True,
-    persistent_workers=(NUM_WORKERS > 0)
+from src.config import get_configs, print_config_summary
+from src.utils import (
+    get_learning_rate, 
+    save_checkpoint, 
+    setup_profiler,
+    export_profiler_results,  # New helper
+    format_time,              # New helper
+    calculate_throughput      # New helper
 )
+from src.models.gpt import MicroGPT
+from src.data.dataloader import build_dataloader
 
-model = MicroGPT(MODEL_CONFIG).to(DEVICE)
-optimizer = torch.optim.AdamW(model.parameters(), lr=MAX_LR, weight_decay=0.01, betas=(0.9, 0.95))
 
-if USE_CUDA and hasattr(torch, "compile"):
-    print("Compiling model graph with torch.compile...")
-    model = torch.compile(model)
-
-activities = [torch.profiler.ProfilerActivity.CPU]
-if USE_CUDA:
-    activities.append(torch.profiler.ProfilerActivity.CUDA)
-
-prof_schedule = torch.profiler.schedule(skip_first=15, wait=5, warmup=2, active=5, repeat=1) if USE_CUDA else torch.profiler.schedule(skip_first=1, wait=1, warmup=1, active=2, repeat=1)
-
-model.train()
-step_counter = 0  
-data_iter = iter(train_dataloader)
-tokens_per_global_step = TOTAL_BATCH_SIZE * BLOCK_SIZE
-start_time = time.time()
-
-print("Commencing system optimization pipeline with profiling...")
-trace_path = os.path.join(PROFILE_DIR, "microgpt_trace.json")
-
-with torch.profiler.profile(
-    activities=activities,
-    schedule=prof_schedule,
-    record_shapes=True,
-    profile_memory=True,
-    with_flops=True
-) as prof:
-    while step_counter < MAX_ITERS:
-        optimizer.zero_grad(set_to_none=True)
-        loss_accumulator = 0.0
-        
-        for micro_step in range(GRAD_ACCUM_STEPS):
-            try:
-                batch = next(data_iter)
-            except StopIteration:
-                data_iter = iter(train_dataloader)
-                batch = next(data_iter)
-                
-            lr = get_learning_rate(step_counter)
-            for param_group in optimizer.param_groups:
-                param_group['lr'] = lr
-                
-            inputs = batch[:, :-1].contiguous().to(DEVICE, non_blocking=USE_CUDA)
-            targets = batch[:, 1:].contiguous().to(DEVICE, non_blocking=USE_CUDA)
+def train():
+    # ---------- 1. Setup ----------
+    model_config, train_config = get_configs()
+    print_config_summary(model_config, train_config)
+    
+    # Create directories
+    os.makedirs(train_config.output_dir, exist_ok=True)
+    os.makedirs(train_config.profile_dir, exist_ok=True)
+    
+    # ---------- 2. Data ----------
+    print("\nLoading data...")
+    train_loader = build_dataloader(
+        hf_path="HuggingFaceFW/fineweb-edu",
+        hf_name="sample-10BT",
+        split="train",
+        block_size=model_config.block_size,
+        tokenizer_name="gpt2",
+        batch_size=train_config.micro_batch_size,
+        num_workers=train_config.num_workers,
+        pin_memory=(train_config.device == "cuda"),
+        persistent_workers=(train_config.num_workers > 0)
+    )
+    
+    # ---------- 3. Model ----------
+    model = MicroGPT(model_config).to(train_config.device)
+    optimizer = torch.optim.AdamW(
+        model.parameters(),
+        lr=train_config.max_lr,
+        weight_decay=train_config.weight_decay,
+        betas=(train_config.beta1, train_config.beta2)
+    )
+    
+    # Optional: torch.compile for speed
+    if train_config.device == "cuda" and hasattr(torch, "compile"):
+        print("Compiling with torch.compile...")
+        model = torch.compile(model)
+    
+    # ---------- 4. Training Loop ----------
+    model.train()
+    data_iter = iter(train_loader)
+    step = 0
+    start_time = time.time()
+    
+    print(f"\nTraining for {train_config.max_iters} steps...\n")
+    
+    profiler = setup_profiler(
+        use_cuda=(train_config.device == "cuda"),
+        profile_dir=train_config.profile_dir
+    )
+    
+    with profiler:
+        while step < train_config.max_iters:
+            optimizer.zero_grad(set_to_none=True)
+            loss_accum = 0.0
             
-            if USE_CUDA:
-                with torch.amp.autocast(device_type="cuda", dtype=torch.bfloat16):
-                    logits, loss = model(inputs, targets)
-                    loss = loss / GRAD_ACCUM_STEPS
-            else:
-                logits, loss = model(inputs, targets)
-                loss = loss / GRAD_ACCUM_STEPS
+            # ---------- Gradient Accumulation ----------
+            for micro_step in range(train_config.grad_accum_steps):
+                # Get batch
+                try:
+                    batch = next(data_iter)
+                except StopIteration:
+                    data_iter = iter(train_loader)
+                    batch = next(data_iter)
                 
-            loss_accumulator += loss.item()
-            loss.backward()
+                # Update learning rate (once per global step)
+                lr = get_learning_rate(step, train_config)
+                for param_group in optimizer.param_groups:
+                    param_group['lr'] = lr
+                
+                # Move to device
+                inputs = batch[:, :-1].contiguous().to(train_config.device)
+                targets = batch[:, 1:].contiguous().to(train_config.device)
+                
+                # Forward + backward with optional mixed precision
+                if train_config.use_amp and train_config.device == "cuda":
+                    with torch.amp.autocast(device_type="cuda", dtype=torch.bfloat16):
+                        _, loss = model(inputs, targets)
+                        loss = loss / train_config.grad_accum_steps
+                else:
+                    _, loss = model(inputs, targets)
+                    loss = loss / train_config.grad_accum_steps
+                
+                loss_accum += loss.item()
+                loss.backward()
             
-        torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
-        optimizer.step()
-        prof.step()
-        step_counter += 1
-        
-        actual_loss = loss_accumulator * GRAD_ACCUM_STEPS
-        if not USE_CUDA or step_counter % 10 == 0:
-            elapsed = time.time() - start_time
-            tokens_per_sec = tokens_per_global_step / elapsed if elapsed > 0 else 0
-            print(f"Step {step_counter}/{MAX_ITERS} | Loss: {actual_loss:.4f} | LR: {lr:.6f} | Time: {elapsed:.4f}s | Throughput: {tokens_per_sec:.1f} tok/s")
-            start_time = time.time()
+            # ---------- Optimizer Step ----------
+            torch.nn.utils.clip_grad_norm_(model.parameters(), train_config.grad_clip_norm)
+            optimizer.step()
             
-        if step_counter % SNAPSHOT_INTERVAL == 0:
-            save_secure_snapshot(model, optimizer, step_counter, OUTPUT_DIR)
+            profiler.step()
+            step += 1
+            
+            # ---------- Logging ----------
+            actual_loss = loss_accum * train_config.grad_accum_steps
+            if (train_config.device == "cpu") or (step % 10 == 0):
+                elapsed = time.time() - start_time
+                tokens_per_sec = train_config.tokens_per_step / elapsed if elapsed > 0 else 0
+                print(f"Step {step:6d}/{train_config.max_iters} | "
+                      f"Loss: {actual_loss:.4f} | "
+                      f"LR: {lr:.6f} | "
+                      f"Throughput: {tokens_per_sec:.1f} tok/s")
+                start_time = time.time()
+            
+            # ---------- Checkpointing ----------
+            if step % train_config.snapshot_interval == 0:
+                save_checkpoint(model, optimizer, step, train_config.output_dir)
+    
+    # ---------- 5. Final Save ----------
+    save_checkpoint(model, optimizer, step, train_config.output_dir)
+    
+    # ---------- 6. Profiler Output ----------
+    trace_path = os.path.join(train_config.profile_dir, "microgpt_trace.json")
+    try:
+        profiler.export_chrome_trace(trace_path)
+        print(f"\n✓ Profile exported to: {trace_path}")
+        sort_key = "cuda_time_total" if train_config.device == "cuda" else "cpu_time_total"
+        print(profiler.key_averages().table(sort_by=sort_key, row_limit=15))
+    except Exception as e:
+        print(f"Profiler export skipped: {e}")
+    
+    print("\n✓ Training complete!")
 
-try:
-    prof.export_chrome_trace(trace_path)
-    print(f"\n[PROFILER] Chrome trace exported to -> {trace_path}")
-    sort_key = "cuda_time_total" if USE_CUDA else "cpu_time_total"
-    print(prof.key_averages().table(sort_by=sort_key, row_limit=15))
-except Exception as e:
-    print(f"Profiler visual log output bypassed: {e}")
 
-save_secure_snapshot(model, optimizer, step_counter, OUTPUT_DIR)
-print("Training execution engine shutdown cleanly.")
+if __name__ == "__main__":
+    train()

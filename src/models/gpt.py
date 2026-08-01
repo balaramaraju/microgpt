@@ -1,7 +1,7 @@
 import torch
 import torch.nn as nn
 from torch.nn import functional as F
-from .config import Config as GPTConfig
+from src.config import ModelConfig as GPTConfig
 
 class SelfAttention(nn.Module):
     """Stateless multi-head self-attention with causal masking using PyTorch SDPA."""
