@@ -118,9 +118,9 @@ def get_configs(use_cuda: Optional[bool] = None) -> tuple[ModelConfig, TrainingC
         
         training_config = TrainingConfig(
             micro_batch_size=16,
-            total_batch_size=128,
-            max_iters=100000,
-            warmup_iters=2000,
+            total_batch_size=256,
+            max_iters=20000,
+            warmup_iters=200,
             max_lr=6e-4,
             num_workers=4,
             snapshot_interval=5000,
