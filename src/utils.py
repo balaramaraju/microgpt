@@ -119,7 +119,8 @@ def run_inference(model, tokenizer, prompt: str, max_tokens: int = 50,
 
 
 def log_metrics(step: int, loss: float, lr: float, throughput: float, 
-                elapsed: float, log_file: str = "training_log.csv"):
+                elapsed: float, log_file: str = "training_log.csv",
+                dataset_tokens: dict = None):
     """
     Append training metrics to CSV file.
     
@@ -130,19 +131,51 @@ def log_metrics(step: int, loss: float, lr: float, throughput: float,
         throughput: Tokens per second
         elapsed: Time elapsed since last log
         log_file: Path to CSV file
+        dataset_tokens: Optional dict mapping dataset name -> tokens downloaded
     
     Example:
         >>> log_metrics(100, 5.42, 0.0006, 52428.8, 2.5)
         Appends: 100,5.4200,0.000600,52428.8,2.50
+        >>> log_metrics(100, 5.42, 0.0006, 52428.8, 2.5, dataset_tokens={"fineweb-edu": 1000})
+        Appends: 100,5.4200,0.000600,52428.8,2.50,1000
     """
     import csv
     
+    dataset_tokens = dataset_tokens or {}
+    base_headers = ["step", "loss", "lr", "throughput", "elapsed_seconds"]
+    token_headers = [f"tokens_{name}" for name in dataset_tokens.keys()]
+    headers = base_headers + token_headers
+    row = [step, f"{loss:.4f}", f"{lr:.6f}", f"{throughput:.1f}", f"{elapsed:.2f}"]
+    row += [dataset_tokens.get(name, 0) for name in dataset_tokens.keys()]
+    
     file_exists = os.path.isfile(log_file)
-    with open(log_file, mode='a', newline='') as f:
-        writer = csv.writer(f)
-        if not file_exists:
-            writer.writerow(["step", "loss", "lr", "throughput", "elapsed_seconds"])
-        writer.writerow([step, f"{loss:.4f}", f"{lr:.6f}", f"{throughput:.1f}", f"{elapsed:.2f}"])
+    if not file_exists:
+        with open(log_file, mode='w', newline='') as f:
+            writer = csv.writer(f)
+            writer.writerow(headers)
+            writer.writerow(row)
+        return
+    
+    # File exists: check the existing header
+    with open(log_file, mode='r', newline='') as rf:
+        reader = csv.reader(rf)
+        try:
+            existing_header = next(reader)
+        except StopIteration:
+            existing_header = []
+    
+    if existing_header == headers:
+        # Header matches: append the row
+        with open(log_file, mode='a', newline='') as f:
+            writer = csv.writer(f)
+            writer.writerow(row)
+    else:
+        # Header mismatch (e.g. from a previous run without dataset columns):
+        # rewrite the file with the new header (drop old data to avoid mismatch)
+        with open(log_file, mode='w', newline='') as f:
+            writer = csv.writer(f)
+            writer.writerow(headers)
+            writer.writerow(row)
 
 
 def save_checkpoint(model, optimizer, step: int, output_dir: str, 

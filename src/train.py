@@ -21,7 +21,7 @@ from src.utils import (
     calculate_throughput
 )
 from src.models.gpt import MicroGPT
-from src.data.dataloader import build_multi_dataloader
+from src.data.dataloader import build_multi_dataloader, DownloadStats
 
 
 def train(preload_dir: str = None):
@@ -48,6 +48,7 @@ def train(preload_dir: str = None):
                 print(f"  - {ds['hf_path']} ({name})")
     
     print("\nLoading data...")
+    download_stats = DownloadStats()
     if datasets:
         train_loader = build_multi_dataloader(
             datasets=datasets,
@@ -56,7 +57,8 @@ def train(preload_dir: str = None):
             batch_size=train_config.micro_batch_size,
             num_workers=0,  
             pin_memory=(train_config.device == "cuda"),
-            persistent_workers=False
+            persistent_workers=False,
+            stats=download_stats
         )
     else:
         # Fallback to default single dataset
@@ -70,7 +72,8 @@ def train(preload_dir: str = None):
             batch_size=train_config.micro_batch_size,
             num_workers=0,  
             pin_memory=(train_config.device == "cuda"),
-            persistent_workers=False
+            persistent_workers=False,
+            stats=download_stats
         )
     
     # ---------- 2.5. Tokenizer ----------
@@ -160,13 +163,23 @@ def train(preload_dir: str = None):
             actual_loss = loss_accum
             if (train_config.device == "cpu") or (step % 10 == 0):
                 elapsed = time.time() - start_time
-                tokens_per_sec = train_config.tokens_per_step / elapsed if elapsed > 0 else 0
-                log_metrics(step, actual_loss, lr, tokens_per_sec, elapsed, "training_log.csv")
+                log_interval_steps = 10 if train_config.device == "cuda" else 1
+                total_tokens_processed = train_config.tokens_per_step * log_interval_steps
+                tokens_per_sec = total_tokens_processed / elapsed if elapsed > 0 else 0
+                dataset_tokens = {name: download_stats.get_tokens(name) for name in download_stats.names()}
+                log_metrics(step, actual_loss, lr, tokens_per_sec, elapsed, "training_log.csv",
+                            dataset_tokens=dataset_tokens)
 
                 print(f"Step {step:6d}/{train_config.max_iters} | "
                       f"Loss: {actual_loss:.4f} | "
                       f"LR: {lr:.6f} | "
                       f"Throughput: {tokens_per_sec:.1f} tok/s")
+                if dataset_tokens:
+                    parts = []
+                    for name, tokens in dataset_tokens.items():
+                        rate = download_stats.get_rate(name)
+                        parts.append(f"{name}={tokens/1e6:.2f}M tok ({rate/1e3:.1f}k tok/s)")
+                    print(f"  Downloaded: {' | '.join(parts)}")
                 start_time = time.time()
             
             # ---------- Checkpointing ----------
