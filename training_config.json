@@ -1,0 +1,35 @@
+{
+  "checkpoint": {
+    "load_weights": true,
+    "checkpoint_file": "./local_snapshots/microgpt_step_10.safetensors"
+  },
+  "hyperparameters": {
+    "starting_step": 20000,
+    "max_iters": 50000,
+    "total_batch_size": 256,
+    "micro_batch_size": 16,
+    "max_lr": 4e-5,
+    "warmup_iters": 500,
+    "snapshot_interval": 1000
+  },
+  "datasets": [
+    {
+      "hf_path": "HuggingFaceFW/fineweb-edu",
+      "name": "sample-10BT",
+      "split": "train",
+      "streaming": true
+    },
+    {
+      "hf_path": "wikimedia/wikipedia",
+      "name": "20231101.en",
+      "split": "train",
+      "streaming": true
+    },
+    {
+      "hf_path": "roneneldan/TinyStories",
+      "name": null,
+      "split": "train",
+      "streaming": true
+    }
+  ]
+}

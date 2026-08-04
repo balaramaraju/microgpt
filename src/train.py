@@ -3,13 +3,16 @@ MicroGPT Training Script
 """
 
 import os
+import json
 import time
+import argparse
 import torch
 import tiktoken
 from src.config import get_configs, print_config_summary
 from src.utils import (
     get_learning_rate, 
     save_checkpoint, 
+    load_checkpoint,
     setup_profiler,
     run_inference,     
     log_metrics,        
@@ -18,10 +21,10 @@ from src.utils import (
     calculate_throughput
 )
 from src.models.gpt import MicroGPT
-from src.data.dataloader import build_dataloader
+from src.data.dataloader import build_multi_dataloader
 
 
-def train():
+def train(preload_dir: str = None):
     # ---------- 1. Setup ----------
     model_config, train_config = get_configs()
     print_config_summary(model_config, train_config)
@@ -31,18 +34,44 @@ def train():
     os.makedirs(train_config.profile_dir, exist_ok=True)
     
     # ---------- 2. Data ----------
+    # Load dataset configuration from training_config.json
+    config_path = "training_config.json"
+    datasets = None
+    if os.path.exists(config_path):
+        with open(config_path, "r") as f:
+            file_config = json.load(f)
+        datasets = file_config.get("datasets")
+        if datasets:
+            print(f"Loading {len(datasets)} datasets from {config_path}:")
+            for ds in datasets:
+                name = ds.get("hf_name") or "default"
+                print(f"  - {ds['hf_path']} ({name})")
+    
     print("\nLoading data...")
-    train_loader = build_dataloader(
-        hf_path="HuggingFaceFW/fineweb-edu",
-        hf_name="sample-10BT",
-        split="train",
-        block_size=model_config.block_size,
-        tokenizer_name="gpt2",
-        batch_size=train_config.micro_batch_size,
-        num_workers=0,  
-        pin_memory=(train_config.device == "cuda"),
-        persistent_workers=False
-    )
+    if datasets:
+        train_loader = build_multi_dataloader(
+            datasets=datasets,
+            block_size=model_config.block_size,
+            tokenizer_name="gpt2",
+            batch_size=train_config.micro_batch_size,
+            num_workers=0,  
+            pin_memory=(train_config.device == "cuda"),
+            persistent_workers=False
+        )
+    else:
+        # Fallback to default single dataset
+        from src.data.dataloader import build_dataloader
+        train_loader = build_dataloader(
+            hf_path="HuggingFaceFW/fineweb-edu",
+            hf_name="sample-10BT",
+            split="train",
+            block_size=model_config.block_size,
+            tokenizer_name="gpt2",
+            batch_size=train_config.micro_batch_size,
+            num_workers=0,  
+            pin_memory=(train_config.device == "cuda"),
+            persistent_workers=False
+        )
     
     # ---------- 2.5. Tokenizer ----------
     tokenizer = tiktoken.get_encoding("gpt2")
@@ -56,7 +85,17 @@ def train():
         betas=(train_config.beta1, train_config.beta2)
     )
     
-    # Optional: torch.compile for speed
+    # ---------- 3.5. Resume from checkpoint (optional) ----------
+    step = 0
+    if preload_dir:
+        print(f"\nLoading checkpoint from: {preload_dir}")
+        step = load_checkpoint(model, optimizer, preload_dir)
+        if step > 0:
+            print(f"✓ Resuming training from step {step}")
+        else:
+            print("No valid checkpoint found. Starting from scratch.")
+    
+    # Optional: torch.compile for speed (after loading weights)
     if train_config.device == "cuda" and hasattr(torch, "compile"):
         print("Compiling with torch.compile...")
         model = torch.compile(model)
@@ -64,10 +103,9 @@ def train():
     # ---------- 4. Training Loop ----------
     model.train()
     data_iter = iter(train_loader)
-    step = 0
     start_time = time.time()
     
-    print(f"\nTraining for {train_config.max_iters} steps...\n")
+    print(f"\nTraining for {train_config.max_iters} steps (starting at step {step})...\n")
     
     profiler = setup_profiler(
         use_cuda=(train_config.device == "cuda"),
@@ -117,7 +155,9 @@ def train():
             step += 1
             
             # ---------- Logging ----------
-            actual_loss = loss_accum * train_config.grad_accum_steps
+            # loss_accum is already the mean loss across micro-batches
+            # (each micro-batch loss was divided by grad_accum_steps)
+            actual_loss = loss_accum
             if (train_config.device == "cpu") or (step % 10 == 0):
                 elapsed = time.time() - start_time
                 tokens_per_sec = train_config.tokens_per_step / elapsed if elapsed > 0 else 0
@@ -150,4 +190,13 @@ def train():
 
 
 if __name__ == "__main__":
-    train()
+    parser = argparse.ArgumentParser(description="MicroGPT Training Script")
+    parser.add_argument(
+        "--preload",
+        type=str,
+        default=None,
+        help="Path to a specific .safetensors checkpoint file to resume training "
+             "from (e.g. ./snapshots/microgpt_step_5000.safetensors)."
+    )
+    args = parser.parse_args()
+    train(preload_dir=args.preload)

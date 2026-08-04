@@ -62,6 +62,36 @@ Run the unified training script locally. On a CPU plane, it automatically scales
 python src/train.py
 ```
 
+### 4. Resume Training from a Checkpoint
+To continue training from a previously saved checkpoint, use the `--preload` flag with the exact path to a `.safetensors` checkpoint file. The model weights, optimizer state, and step counter are restored so training resumes seamlessly:
+
+```bash
+# Resume from a specific checkpoint file
+python src/train.py --preload ./snapshots/microgpt_step_5000.safetensors
+```
+
+The optimizer state is loaded from the `latest_training_state.pt` file located in the same directory as the checkpoint file. If no valid checkpoint is found, training starts from scratch.
+
+### 5. Multi-Dataset Training
+Training can mix multiple streaming datasets simultaneously. Datasets are configured in `training_config.json` under the `datasets` key, and are interleaved round-robin so the model sees a balanced mix of all sources each step:
+
+```json
+{
+  "datasets": [
+    { "hf_path": "HuggingFaceFW/fineweb-edu", "name": "sample-10BT", "split": "train" },
+    { "hf_path": "wikimedia/wikipedia", "name": "20231101.en", "split": "train" },
+    { "hf_path": "roneneldan/TinyStories", "name": null, "split": "train" }
+  ]
+}
+```
+
+Each entry supports:
+- `hf_path` (required): HuggingFace dataset identifier
+- `name` (optional): Dataset config/name (use `null` for default)
+- `split` (optional): Dataset split, defaults to `"train"`
+
+If `training_config.json` is missing or has no `datasets` key, training falls back to the default `HuggingFaceFW/fineweb-edu` dataset.
+
 ---
 
 ##  Cloud Deployment Strategy: RunPod (RTX 4090)

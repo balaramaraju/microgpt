@@ -192,40 +192,59 @@ def save_checkpoint(model, optimizer, step: int, output_dir: str,
         print(f"✓ Sample saved: {sample_path}")
 
 
-def load_checkpoint(model, optimizer, checkpoint_dir: str, step: int = None):
+def load_checkpoint(model, optimizer, checkpoint_path: str, step: int = None):
     """
     Load a checkpoint from disk.
     
     Args:
         model: PyTorch model
         optimizer: PyTorch optimizer
-        checkpoint_dir: Directory containing checkpoints
-        step: Specific step to load. If None, loads the latest.
+        checkpoint_path: Path to a specific .safetensors checkpoint file,
+            OR a directory containing checkpoints. If a directory is given
+            and step is None, loads the latest checkpoint in that directory.
+        step: Specific step to load (only used when checkpoint_path is a directory).
     
     Returns:
         step: The step number loaded
     
-    Example:
+    Examples:
+        >>> step = load_checkpoint(model, optimizer, "./snapshots/microgpt_step_5000.safetensors")
+        ✓ Checkpoint loaded: step 5000
+
         >>> step = load_checkpoint(model, optimizer, "./snapshots", step=5000)
         Loading checkpoint from ./snapshots/microgpt_step_5000.safetensors
         ✓ Checkpoint loaded: step 5000
     """
-    # Find the checkpoint to load
-    if step is None:
-        import glob
-        files = glob.glob(os.path.join(checkpoint_dir, "microgpt_step_*.safetensors"))
-        if not files:
-            print("No checkpoints found. Starting from scratch.")
+    # Determine if input is a file or directory
+    if os.path.isfile(checkpoint_path):
+        # Direct file path given
+        weights_path = checkpoint_path
+        checkpoint_dir = os.path.dirname(checkpoint_path)
+        # Extract step from filename (e.g. microgpt_step_5000.safetensors -> 5000)
+        fname = os.path.basename(weights_path)
+        if "_step_" in fname:
+            step = int(fname.split("_step_")[1].split(".")[0])
+        else:
+            print(f"Could not parse step from filename: {fname}")
             return 0
-        # Extract step numbers and get the latest
-        steps = [int(f.split("_step_")[1].split(".")[0]) for f in files]
-        step = max(steps)
-    
-    # Load model weights
-    weights_path = os.path.join(checkpoint_dir, f"microgpt_step_{step}.safetensors")
-    if not os.path.exists(weights_path):
-        print(f"Checkpoint {weights_path} not found. Starting from scratch.")
-        return 0
+    else:
+        # Directory given
+        checkpoint_dir = checkpoint_path
+        if step is None:
+            import glob
+            files = glob.glob(os.path.join(checkpoint_dir, "microgpt_step_*.safetensors"))
+            if not files:
+                print("No checkpoints found. Starting from scratch.")
+                return 0
+            # Extract step numbers and get the latest
+            steps = [int(f.split("_step_")[1].split(".")[0]) for f in files]
+            step = max(steps)
+        
+        # Load model weights
+        weights_path = os.path.join(checkpoint_dir, f"microgpt_step_{step}.safetensors")
+        if not os.path.exists(weights_path):
+            print(f"Checkpoint {weights_path} not found. Starting from scratch.")
+            return 0
     
     load_model(model, weights_path)
     print(f"✓ Model weights loaded: {weights_path}")
