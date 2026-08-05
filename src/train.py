@@ -33,6 +33,10 @@ def train(preload_dir: str = None):
     os.makedirs(train_config.output_dir, exist_ok=True)
     os.makedirs(train_config.profile_dir, exist_ok=True)
     
+    # Enable high-precision matmul so FP32 ops dispatch to TF32/BF16 Tensor Cores
+    if train_config.device == "cuda":
+        torch.set_float32_matmul_precision("high")
+    
     # ---------- 2. Data ----------
     # Load dataset configuration from training_config.json
     config_path = "training_config.json"
@@ -80,7 +84,14 @@ def train(preload_dir: str = None):
     tokenizer = tiktoken.get_encoding("gpt2")
     
     # ---------- 3. Model ----------
-    model = MicroGPT(model_config).to(train_config.device)
+    # Initialize model directly in bf16 (CUDA) to avoid on-the-fly fp32->bf16
+    # casts (triton_per_fused__to_copy kernels) during every autocast forward.
+    model_dtype = (
+        torch.bfloat16
+        if train_config.device == "cuda" and torch.cuda.is_bf16_supported()
+        else torch.float32
+    )
+    model = MicroGPT(model_config).to(device=train_config.device, dtype=model_dtype)
     optimizer = torch.optim.AdamW(
         model.parameters(),
         lr=train_config.max_lr,
@@ -100,8 +111,8 @@ def train(preload_dir: str = None):
     
     # Optional: torch.compile for speed (after loading weights)
     if train_config.device == "cuda" and hasattr(torch, "compile"):
-        print("Compiling with torch.compile...")
-        model = torch.compile(model)
+        print("Compiling with torch.compile (max-autotune)...")
+        model = torch.compile(model, mode="max-autotune")
     
     # ---------- 4. Training Loop ----------
     model.train()
@@ -118,7 +129,7 @@ def train(preload_dir: str = None):
     with profiler:
         while step < train_config.max_iters:
             optimizer.zero_grad(set_to_none=True)
-            loss_accum = 0.0
+            loss_accum = torch.zeros((), device=train_config.device)
             
             # ---------- Gradient Accumulation ----------
             for micro_step in range(train_config.grad_accum_steps):
@@ -147,7 +158,7 @@ def train(preload_dir: str = None):
                     _, loss = model(inputs, targets)
                     loss = loss / train_config.grad_accum_steps
                 
-                loss_accum += loss.item()
+                loss_accum += loss.detach()
                 loss.backward()
             
             # ---------- Optimizer Step ----------
@@ -159,9 +170,11 @@ def train(preload_dir: str = None):
             
             # ---------- Logging ----------
             # loss_accum is already the mean loss across micro-batches
-            # (each micro-batch loss was divided by grad_accum_steps)
-            actual_loss = loss_accum
+            # (each micro-batch loss was divided by grad_accum_steps).
+            # Sync loss to CPU only at log intervals to avoid flushing the
+            # GPU pipeline every micro-step.
             if (train_config.device == "cpu") or (step % 10 == 0):
+                actual_loss = loss_accum.item()
                 elapsed = time.time() - start_time
                 log_interval_steps = 10 if train_config.device == "cuda" else 1
                 total_tokens_processed = train_config.tokens_per_step * log_interval_steps

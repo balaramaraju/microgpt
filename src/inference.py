@@ -59,6 +59,11 @@ else:
 if hasattr(model, "tie_weights"):
     model.tie_weights()
 
+# Match training dtype: cast model to bf16 (CUDA) so inference doesn't perform
+# on-the-fly fp32->bf16 casts (_to_copy kernels) inside the autocast region.
+if DEVICE.type == "cuda" and torch.cuda.is_bf16_supported():
+    model = model.to(dtype=torch.bfloat16)
+
 model.eval()
 
 # -----------------------------------------------------------------------------
