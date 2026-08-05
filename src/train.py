@@ -133,6 +133,12 @@ def train(preload_dir: str = None):
             
             # ---------- Gradient Accumulation ----------
             for micro_step in range(train_config.grad_accum_steps):
+                # Mark CUDA Graph step boundary so max-autotune's static memory
+                # buffers are safely reused across micro-batches (prevents
+                # overwriting tensors from prior graph invocations).
+                if train_config.device == "cuda" and hasattr(torch.compiler, "cudagraph_mark_step_begin"):
+                    torch.compiler.cudagraph_mark_step_begin()
+                
                 # Get batch
                 try:
                     batch = next(data_iter)
@@ -158,7 +164,10 @@ def train(preload_dir: str = None):
                     _, loss = model(inputs, targets)
                     loss = loss / train_config.grad_accum_steps
                 
-                loss_accum += loss.detach()
+                # Clone to escape the CUDA Graph static output buffer before
+                # accumulating across micro-steps (without this, subsequent
+                # graph runs overwrite the detached tensor's memory).
+                loss_accum += loss.detach().clone()
                 loss.backward()
             
             # ---------- Optimizer Step ----------
