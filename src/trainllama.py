@@ -1,7 +1,11 @@
+import os
 import tiktoken
 import torch
 import time
 import torch.nn as nn
+
+# Fix CUDA memory fragmentation by using expandable segments
+os.environ["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"
 from src.config import LlamaConfig , LocalLlamaConfig
 from src.models.llama import Llama
 from transformers import AutoTokenizer
@@ -45,7 +49,7 @@ def train_with_profile():
         hf_name="sample-10BT",
         split="train",
         block_size=config.max_seq_len,  
-        batch_size=16,                  # Increased from 8 to 16 to saturate A100 Tensor Cores
+        batch_size=8,                   # Reduced to 8 to avoid OOM with 0.8B model + large vocab
         tokenizer=tokenizer,
         num_workers=4,            
         pin_memory=False,         
@@ -68,8 +72,8 @@ def train_with_profile():
         schedule=prof_schedule,
         on_trace_ready=torch.profiler.tensorboard_trace_handler('./log/llama_profile'),
         record_shapes=True,
-        profile_memory=True,  
-        with_stack=True       
+        profile_memory=False,  
+        with_stack=False       
     ) as prof:
         
         start_total = time.perf_counter()
@@ -107,7 +111,7 @@ def train_with_profile():
                 if device.type == "cuda":
                     torch.cuda.synchronize()  # Ensure accurate timing
                 step_time = time.perf_counter() - start_process
-                tokens_per_sec = (16 * config.max_seq_len) / step_time
+                tokens_per_sec = (8 * config.max_seq_len) / step_time
                 flops_per_token = 6 * n_params
                 achieved_flops = flops_per_token * tokens_per_sec
                 mfu = (achieved_flops / A100_PEAK_FLOPS) * 100
