@@ -24,12 +24,6 @@
       "name": "20231101.en",
       "split": "train",
       "streaming": true
-    },
-    {
-      "hf_path": "roneneldan/TinyStories",
-      "name": null,
-      "split": "train",
-      "streaming": true
     }
   ]
 }

@@ -187,3 +187,27 @@ def print_config_summary(model_cfg: ModelConfig, train_cfg: TrainingConfig):
     print(f"Total steps:         {train_cfg.max_iters}")
     print(f"Checkpoint interval: {train_cfg.snapshot_interval}")
     print("=" * 60)
+
+
+@dataclass
+class LlamaConfig:
+    vocab_size: int = 128256
+    n_embd: int = 1536
+    n_layer: int = 16
+    n_head: int = 24
+    n_kv_head: int = 8
+    max_seq_len: int = 2048
+ 
+
+def count_parameters(model):
+    return sum(p.numel() for p in model.parameters())
+
+@dataclass
+class LocalLlamaConfig:
+    vocab_size: int = 128256
+    n_embd: int = 256
+    n_layer: int = 2
+    n_head: int = 4
+    n_kv_head: int = 2
+    max_seq_len: int = 256
+ 

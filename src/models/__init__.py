@@ -1,3 +1,4 @@
-from .gpt import MicroGPT
+from .gpt import MicroGPT 
+from .llama import Llama
 
-__all__ = [ "MicroGPT"]
+__all__ = [ "MicroGPT", "Llama" ]

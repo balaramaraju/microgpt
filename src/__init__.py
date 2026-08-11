@@ -1,7 +1,7 @@
 # src/__init__.py
 from .data.dataloader import build_dataloader, build_multi_dataloader, TokenIterableDataset, MultiTokenIterableDataset
-from .models import MicroGPT
-from .config import ModelConfig, TrainingConfig, get_configs, print_config_summary
+from .models import MicroGPT, Llama
+from .config import ModelConfig, TrainingConfig, LlamaConfig, get_configs, print_config_summary
 from .utils import (
     get_learning_rate,
     save_checkpoint,
@@ -22,6 +22,8 @@ __all__ = [
     "MultiTokenIterableDataset",
     "MicroGPT",
     "ModelConfig",
+    "LlamaConfig",
+    "Llama",
     "TrainingConfig",
     "GPTConfig",
     "get_configs",

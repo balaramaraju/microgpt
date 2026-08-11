@@ -51,13 +51,16 @@ def train(preload_dir: str = None):
                 name = ds.get("hf_name") or "default"
                 print(f"  - {ds['hf_path']} ({name})")
     
+    # ---------- 2.5. Tokenizer ----------
+    tokenizer = tiktoken.get_encoding("gpt2")
+    
     print("\nLoading data...")
     download_stats = DownloadStats()
     if datasets:
         train_loader = build_multi_dataloader(
             datasets=datasets,
             block_size=model_config.block_size,
-            tokenizer_name="gpt2",
+            tokenizer=tokenizer,
             batch_size=train_config.micro_batch_size,
             num_workers=0,  
             pin_memory=(train_config.device == "cuda"),
@@ -72,16 +75,13 @@ def train(preload_dir: str = None):
             hf_name="sample-10BT",
             split="train",
             block_size=model_config.block_size,
-            tokenizer_name="gpt2",
+            tokenizer=tokenizer,
             batch_size=train_config.micro_batch_size,
             num_workers=0,  
             pin_memory=(train_config.device == "cuda"),
             persistent_workers=False,
             stats=download_stats
         )
-    
-    # ---------- 2.5. Tokenizer ----------
-    tokenizer = tiktoken.get_encoding("gpt2")
     
     # ---------- 3. Model ----------
     # Initialize model directly in bf16 (CUDA) to avoid on-the-fly fp32->bf16

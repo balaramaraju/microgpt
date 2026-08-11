@@ -33,7 +33,7 @@ model = MicroGPT(MODEL_CONFIG).to(DEVICE)
 # -----------------------------------------------------------------------------
 # Load checkpoint
 # -----------------------------------------------------------------------------
-SNAPSHOT_PATH = "./snapshots/microgpt_step_final.safetensors"
+SNAPSHOT_PATH = "C:\\Users\\balar\\code\\snapshots\\microgpt_step_20000.safetensors"
 
 if os.path.exists(SNAPSHOT_PATH):
     # Load the raw state dict
@@ -91,52 +91,73 @@ tokenizer = tiktoken.get_encoding("gpt2")
 # -----------------------------------------------------------------------------
 # Generate text
 # -----------------------------------------------------------------------------
-prompt_text = "What is the meaning of life, the universe, and everything?"
-print(f"\nPrompt: {prompt_text}")
 
-input_ids = tokenizer.encode(prompt_text, allowed_special={"<|endoftext|>"})
-x = torch.tensor([input_ids], dtype=torch.long, device=DEVICE)
+for prompt_text in [
+    # Abstract / Philosophical
+    "The universe is silent because",
+    "If time were a river, then",
+    "The opposite of love is not hate, but",
+    "We are made of stardust, which means",
+    "The most beautiful thing about being human is",
+    # Creative / Narrative
+    "The last library on Earth held a secret:",
+    "She opened the door and found a world where",
+    "The clock struck thirteen, and suddenly",
+    "Deep beneath the ocean, a light flickered from",
+    "The stranger at the tavern spoke only in riddles:",
+    # Speculative / Sci-Fi
+    "A century after humans vanished, the cities",
+    "The alien ambassador's first words to humanity were",
+    "They said the machine could predict death. I asked it",
+    "In the simulation, I lived a thousand lives before",
+    "The signal from deep space was not random — it was",
+]:
+    print(f"\nPrompt: {prompt_text}")
 
-TEMPERATURE = 0.5
-TOP_K = 100
-TOKENS_TO_GENERATE = 500
-REPETITION_PENALTY = 1.2  # >1.0 penalizes repetition
+    input_ids = tokenizer.encode(prompt_text, allowed_special={"<|endoftext|>"})
+    x = torch.tensor([input_ids], dtype=torch.long, device=DEVICE)
 
-print("Output: ", end="", flush=True)
+    TEMPERATURE = 0.7
+    TOP_K = 40
+    TOKENS_TO_GENERATE = 100
+    REPETITION_PENALTY = 1.2  # >1.0 penalizes repetition
 
-#Track generated tokens to apply repetition penalty
-generated_tokens = []
+    print("Output: ", end="", flush=True)
 
-with torch.no_grad():
-    with torch.amp.autocast(device_type="cuda", dtype=inference_dtype, enabled=use_amp):
-        for _ in range(TOKENS_TO_GENERATE):
-            # Crop to block size if needed
-            x_cond = x if x.size(1) <= MODEL_CONFIG.block_size else x[:, -MODEL_CONFIG.block_size:]
+    # Track generated tokens to apply repetition penalty
+    generated_tokens = []
 
-            if DEVICE.type == "cpu":
-                x_cond = x_cond.contiguous()
+    with torch.no_grad():
+        with torch.amp.autocast(device_type="cuda", dtype=inference_dtype, enabled=use_amp):
+            for _ in range(TOKENS_TO_GENERATE):
+                # Crop to block size if needed
+                x_cond = x if x.size(1) <= MODEL_CONFIG.block_size else x[:, -MODEL_CONFIG.block_size:]
 
-            # Forward pass
-            logits, _ = model(x_cond)
-            next_token_logits = logits[:, -1, :] / TEMPERATURE
+                if DEVICE.type == "cpu":
+                    x_cond = x_cond.contiguous()
 
-            # Apply repetition penalty
-            if REPETITION_PENALTY != 1.0:
-                for token in set(generated_tokens):
-                    next_token_logits[:, token] /= REPETITION_PENALTY
+                # Forward pass
+                logits, _ = model(x_cond)
+                next_token_logits = logits[:, -1, :] / TEMPERATURE
 
-            # Top-k filtering
-            if TOP_K > 0:
-                v, _ = torch.topk(next_token_logits, min(TOP_K, next_token_logits.size(-1)))
-                next_token_logits[next_token_logits < v[:, [-1]]] = -float('Inf')
+                # Apply repetition penalty
+                if REPETITION_PENALTY != 1.0:
+                    for token in set(generated_tokens):
+                        next_token_logits[:, token] /= REPETITION_PENALTY
 
-            # Sample from the filtered distribution
-            probs = F.softmax(next_token_logits, dim=-1)
-            next_token = torch.multinomial(probs, num_samples=1)
+                # Top-k filtering
+                if TOP_K > 0:
+                    v, _ = torch.topk(next_token_logits, min(TOP_K, next_token_logits.size(-1)))
+                    next_token_logits[next_token_logits < v[:, [-1]]] = -float('Inf')
 
-            # Append and decode
-            generated_tokens.append(next_token.item())
-            x = torch.cat((x, next_token), dim=1)
-            print(tokenizer.decode([next_token.item()]), end="", flush=True)
+                # Sample from the filtered distribution
+                probs = F.softmax(next_token_logits, dim=-1)
+                next_token = torch.multinomial(probs, num_samples=1)
+
+                # Append and decode
+                generated_tokens.append(next_token.item())
+                x = torch.cat((x, next_token), dim=1)
+                print(tokenizer.decode([next_token.item()]), end="", flush=True)
+
 
 print("\n\nInference engine pipeline exited cleanly.")

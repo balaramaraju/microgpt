@@ -1,5 +1,6 @@
 # test_dataloader.py
 import torch
+import tiktoken
 from src.data.dataloader import streaming_token_generator
 
 
@@ -29,14 +30,11 @@ def test_no_cross_document_leakage():
     dataset = MockDataset([doc_a, doc_b])
     block_size = 16  # small block size so each doc yields several chunks
 
-    chunks = list(streaming_token_generator(dataset, block_size, tokenizer_name="gpt2"))
+    tokenizer = tiktoken.get_encoding("gpt2")
+    chunks = list(streaming_token_generator(dataset, block_size, tokenizer))
 
     # We should get chunks from both documents
     assert len(chunks) > 0
-
-    # Decode each chunk and verify it contains only one document's content
-    import tiktoken
-    tokenizer = tiktoken.get_encoding("gpt2")
 
     for chunk in chunks:
         text = tokenizer.decode(chunk.tolist())

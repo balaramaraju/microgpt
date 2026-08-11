@@ -2,3 +2,4 @@ torch>=2.2.0
 tiktoken
 datasets
 safetensors
+transformers
