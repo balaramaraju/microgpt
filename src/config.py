@@ -196,7 +196,7 @@ class LlamaConfig:
     n_layer: int = 16
     n_head: int = 24
     n_kv_head: int = 8
-    max_seq_len: int = 2048
+    max_seq_len: int = 1024
  
 
 def count_parameters(model):
