@@ -22,3 +22,7 @@ profiles/
 *.pt
 *.pth
 *.trace.json
+
+# --- Ignore blog and csv files ---
+blog*.md
+*.csv
