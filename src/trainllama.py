@@ -17,7 +17,7 @@ def train_with_profile():
     tokenizer = AutoTokenizer.from_pretrained("meta-llama/Llama-3.2-1B")
     print("LLaMA Tokenizer loaded successfully.")
     
-    config = LocalLlamaConfig()
+    config = LlamaConfig()
     config.vocab_size = len(tokenizer)  
     
     model = Llama(config).to(device)
@@ -36,7 +36,7 @@ def train_with_profile():
         block_size=config.max_seq_len,  
         batch_size=8,
         tokenizer=tokenizer,
-        num_workers=0,            
+        num_workers=4,            
         pin_memory=False,         
         persistent_workers=False,
         stats=stats
@@ -95,6 +95,24 @@ def train_with_profile():
                 break
                 
             start_fetch = time.perf_counter()
+
+        print("\n" + "=" * 60)
+        print("📊 PyTorch Profiler Summary (Top 15 Operators by CPU Time)")
+        print("=" * 60)
+        
+        # Sort by CPU time (since you are on CPU). 
+        # If you move to GPU, add 'cuda_time_total' as well.
+        print(prof.key_averages().table(
+            sort_by="cpu_time_total", 
+            row_limit=15
+        ))
+        
+        # Optional: If you want to see the call stack breakdown (expensive, but insightful)
+        # print(prof.key_averages(group_by_stack_n=5).table(sort_by="cpu_time_total", row_limit=10))
+        
+        print("=" * 60)
+        print("💡 Tip: The 'Self CPU' column shows time spent IN the operator, not its children.")
+        print("=" * 60 + "\n")
             
         total_time = time.perf_counter() - start_total
         print(f"\nTotal Profiled Run Execution Time: {total_time:.4f} seconds")
